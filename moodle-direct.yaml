@@ -165,7 +165,7 @@ spec:
                   name: moodle-db
                   key: POSTGRES_PASSWORD
             - name: MOODLE_DOCKER_WEB_HOST
-              value: "moodle.127.0.0.1.nip.io"
+              value: "localhost"
           volumeMounts:
             - name: moodledata
               mountPath: /var/www/moodledata
