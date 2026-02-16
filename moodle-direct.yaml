@@ -185,32 +185,10 @@ metadata:
   name: moodle
   namespace: moodle
 spec:
+  type: NodePort
   selector:
     app: moodle
   ports:
     - name: http
       port: 80
       targetPort: 80
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: moodle
-  namespace: moodle
-  annotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
-spec:
-  ingressClassName: nginx
-  rules:
-    - host: moodle.127.0.0.1.nip.io
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: moodle
-                port:
-                  number: 80
