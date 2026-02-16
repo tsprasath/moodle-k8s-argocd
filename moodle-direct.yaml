@@ -1,0 +1,216 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: moodle
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: moodle-db
+  namespace: moodle
+type: Opaque
+stringData:
+  POSTGRES_DB: moodle
+  POSTGRES_USER: moodle
+  POSTGRES_PASSWORD: moodlepass
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pgdata
+  namespace: moodle
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: moodle
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:14
+          ports:
+            - containerPort: 5432
+              name: pg
+          envFrom:
+            - secretRef:
+                name: moodle-db
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["sh","-lc","pg_isready -U $POSTGRES_USER -d $POSTGRES_DB"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 5432
+            initialDelaySeconds: 20
+            periodSeconds: 10
+      volumes:
+        - name: pgdata
+          persistentVolumeClaim:
+            claimName: pgdata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: moodle
+spec:
+  selector:
+    app: postgres
+  ports:
+    - name: pg
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: moodledata
+  namespace: moodle
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: moodlewww
+  namespace: moodle
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moodle
+  namespace: moodle
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: moodle
+  template:
+    metadata:
+      labels:
+        app: moodle
+    spec:
+      initContainers:
+        - name: fetch-moodle
+          image: alpine:3.19
+          command: ["sh","-lc"]
+          args:
+            - |
+              set -e
+              apk add --no-cache curl tar
+              if [ -f /var/www/html/index.php ]; then
+                echo "Moodle already present; skipping download"
+                exit 0
+              fi
+              echo "Downloading Moodle stable401..."
+              curl -fsSL https://packaging.moodle.org/stable401/moodle-latest-401.tgz -o /tmp/moodle.tgz
+              tar -xzf /tmp/moodle.tgz -C /var/www/html --strip-components=1
+              rm -f /tmp/moodle.tgz
+              chown -R 33:33 /var/www/html
+          volumeMounts:
+            - name: moodlewww
+              mountPath: /var/www/html
+      containers:
+        - name: moodle
+          image: moodlehq/moodle-php-apache:8.1
+          ports:
+            - containerPort: 80
+              name: http
+          env:
+            - name: MOODLE_DOCKER_DBTYPE
+              value: pgsql
+            - name: MOODLE_DOCKER_DBHOST
+              value: postgres
+            - name: MOODLE_DOCKER_DBNAME
+              valueFrom:
+                secretKeyRef:
+                  name: moodle-db
+                  key: POSTGRES_DB
+            - name: MOODLE_DOCKER_DBUSER
+              valueFrom:
+                secretKeyRef:
+                  name: moodle-db
+                  key: POSTGRES_USER
+            - name: MOODLE_DOCKER_DBPASS
+              valueFrom:
+                secretKeyRef:
+                  name: moodle-db
+                  key: POSTGRES_PASSWORD
+            - name: MOODLE_DOCKER_WEB_HOST
+              value: "moodle.127.0.0.1.nip.io"
+          volumeMounts:
+            - name: moodledata
+              mountPath: /var/www/moodledata
+            - name: moodlewww
+              mountPath: /var/www/html
+      volumes:
+        - name: moodledata
+          persistentVolumeClaim:
+            claimName: moodledata
+        - name: moodlewww
+          persistentVolumeClaim:
+            claimName: moodlewww
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: moodle
+  namespace: moodle
+spec:
+  selector:
+    app: moodle
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: moodle
+  namespace: moodle
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: moodle.127.0.0.1.nip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: moodle
+                port:
+                  number: 80
